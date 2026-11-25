@@ -33,6 +33,8 @@ int has_extension(const char *uri, const char *path_info, const char *ext);
 
 char *sanitize_path(const char *root, const char *uri);
 
+int http_is_forbidden_uri(const char *uri); 
+
 const char *get_mime_type(const char *file);
 
 const char* get_status_text(int code);

@@ -267,6 +267,9 @@ int main(int argc, char *argv[]) {
     http_vhost_init_all();
     write_log("[CORE] Virtual Host ready.");
 
+    http_route_init_root();
+    write_log("[ROUTER] Root dynamic routes ready.");
+
     // 7. Inisialisasi Registry & Hash Table WebSocket
     halmos_ws_system_init();
     write_log("[CORE] WebSocket Registry & Subsystems ready.");
@@ -340,8 +343,13 @@ int main(int argc, char *argv[]) {
     // kita bisa langsung mendaftarkan inotify vhost ke epoll utama.
     // (Asumsikan epoll_fd bisa diakses secara global atau diekspos via getter)
     extern int epoll_fd; // Jika epoll_fd dideklarasikan global di core event loop
-    http_vhost_init_inotify(epoll_fd);
-    write_log("[CORE] Virtual Host Inotify watcher registered to epoll.");
+    int vhost_inotify_fd = http_vhost_init_inotify(epoll_fd);
+    if (vhost_inotify_fd >= 0) {
+        if (http_route_watch_root_inotify(vhost_inotify_fd) < 0) {
+            fprintf(stderr, "[WARN] Failed to watch document_root for .htroute hot-reload.\n");
+        }
+    }
+    write_log("[CORE] Virtual Host & Root Route Inotify watchers registered to epoll.");
     
     write_log("[CORE] Starting Halmos Web Server v1.0.0-rc1...");
     log_memory_footprint("Initial Memory Footprint (VmRSS)", "VmRSS:");

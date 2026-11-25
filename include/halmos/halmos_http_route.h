@@ -38,9 +38,14 @@ struct VHostEntry; // Forward declaration asli
 /* --- Global Variable --- */
 //extern RouteTable g_routes[MAX_ROUTES];
 //extern int g_total_routes;
-extern const char *route_config_filename;
+//extern const char *route_config_filename;
 
 /* --- Prototipe Fungsi Eksternal --- */
+
+void http_route_init_root(void);
+void http_route_reload_root(void);
+int  http_route_watch_root_inotify(int inotify_fd);
+int  http_route_is_root_watch(int wd);
 
 /**
  * Fungsi Auto Reload yang dipanggil di event loop.

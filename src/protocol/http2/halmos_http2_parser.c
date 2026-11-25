@@ -67,7 +67,7 @@ void http2_parser_handle_headers(HTTP2Session *session, HTTP2FrameHeader *head, 
         // 2. JALUR REQUEST GET / TANPA BODY DATA (END_STREAM = 0x01)
         if (head->flags & 0x01) { 
             pthread_mutex_lock(&session->streams_lock);
-            st->state = 2; // Half Closed Remote
+            st->state = HTTP2_STATE_HALF_CLOSED_REMOTE; //2; // Half Closed Remote
             pthread_mutex_unlock(&session->streams_lock);
  
             http2_router_bridge(session, st);
@@ -455,6 +455,6 @@ void handle_stream_end(HTTP2Session *session, HTTP2Stream *st) {
     http2_router_bridge(session, st);
 
     pthread_mutex_lock(&session->streams_lock);
-    st->state = 4; // Closed state
+    st->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // Closed state
     pthread_mutex_unlock(&session->streams_lock);
 }

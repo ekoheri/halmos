@@ -84,7 +84,6 @@ void http_vhost_init_all() {
 int http_vhost_init_inotify(int epoll_fd) {
     g_vhost_inotify_fd = inotify_init1(IN_NONBLOCK);
     if (g_vhost_inotify_fd < 0) {
-        //write_log_error("[VHOST] Failed to initialize inotify: %s", strerror(errno));
         write_log_error_code(ERR_PROTO_INOTIFY_INIT, strerror(errno));
         return -1;
     }
@@ -97,22 +96,28 @@ int http_vhost_init_inotify(int epoll_fd) {
         root_clean[sizeof(root_clean) - 1] = '\0';
         trim_whitespace(root_clean);
 
-        // Awasi direktori vhost root untuk event modifikasi/pembuatan file
         int wd = inotify_add_watch(g_vhost_inotify_fd, root_clean, IN_MODIFY | IN_CREATE | IN_MOVED_TO);
         if (wd < 0) {
-            //write_log_error("[VHOST] Failed to add watch for path %s: %s", root_clean, strerror(errno));
             write_log_error_code(ERR_PROTO_INOTIFY_WATCH, root_clean, strerror(errno));
-        } //else {
-        //    // Opsional: Anda bisa menyimpan watch descriptor (wd) jika ingin memetakan rute secara spesifik per vhost
-        //}
+        }
     }
 
-    // Daftarkan g_vhost_inotify_fd ke epoll utama server
+    // Daftarkan direktori document root agar perubahan /var/www/html/.htroute terdeteksi
+    const char *doc_root = (config.document_root[0] != '\0') ? config.document_root : "/var/www/html";
+    char doc_root_clean[256];
+    strncpy(doc_root_clean, doc_root, sizeof(doc_root_clean) - 1);
+    doc_root_clean[sizeof(doc_root_clean) - 1] = '\0';
+    trim_whitespace(doc_root_clean);
+
+    int root_wd = inotify_add_watch(g_vhost_inotify_fd, doc_root_clean, IN_MODIFY | IN_CREATE | IN_MOVED_TO);
+    if (root_wd < 0) {
+        write_log_error_code(ERR_PROTO_INOTIFY_WATCH, doc_root_clean, strerror(errno));
+    }
+
     struct epoll_event ev;
     ev.data.fd = g_vhost_inotify_fd;
     ev.events = EPOLLIN;
     if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, g_vhost_inotify_fd, &ev) < 0) {
-        //write_log_error("[VHOST] Failed to add vhost inotify to epoll: %s", strerror(errno));
         write_log_error_code(ERR_PROTO_INOTIFY_EPOLL, strerror(errno));
         close(g_vhost_inotify_fd);
         g_vhost_inotify_fd = -1;
@@ -167,27 +172,37 @@ void http_vhost_handle_inotify_event() {
     if (g_vhost_inotify_fd < 0) return;
 
     char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-    ssize_t len = read(g_vhost_inotify_fd, buffer, sizeof(buffer));
-    
-    if (len > 0) {
-        int triggered = 0;
+    int vhost_triggered = 0;
+    int root_triggered = 0;
+
+    while (1) {
+        ssize_t len = read(g_vhost_inotify_fd, buffer, sizeof(buffer));
+        if (len < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            break;
+        }
+        if (len == 0) break;
+
         const struct inotify_event *event;
         for (char *ptr = buffer; ptr < buffer + len;
              ptr += sizeof(struct inotify_event) + event->len) {
-            
             event = (const struct inotify_event *)ptr;
-            if (event->len > 0) {
-                // Cek apakah file yang berubah mengandung unsur '.htroute'
-                if (strstr(event->name, ".htroute") != NULL) {
-                    triggered = 1;
+            if (event->len > 0 && strstr(event->name, ".htroute") != NULL) {
+                if (http_route_is_root_watch(event->wd)) {
+                    root_triggered = 1;
+                } else {
+                    vhost_triggered = 1;
                 }
             }
         }
+    }
 
-        // Jika ada perubahan pada file .htroute, jalankan reload secara aman
-        if (triggered) {
-            http_vhost_reload_routes();
-        }
+    if (vhost_triggered) {
+        http_vhost_reload_routes();
+    }
+    if (root_triggered) {
+        http_route_reload_root();
     }
 }
 

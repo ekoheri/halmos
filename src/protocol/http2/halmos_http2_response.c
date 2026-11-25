@@ -103,7 +103,7 @@ void http2_response_send_data(HTTP2Session *session, HTTP2Stream *stream, const 
         if (is_end) {
             //fprintf(stderr, "[H2-DATA][DEBUG] Stream %u: Sending empty DATA frame with END_STREAM (0x01)\n", stream->stream_id);
             http2_frame_send(session->fd, session->is_tls, 0x00, 0x01, stream->stream_id, NULL, 0);
-            stream->state = 4; // State Closed
+            stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // State Closed
         }
         pthread_mutex_unlock(&session->streams_lock);
         return;
@@ -135,7 +135,7 @@ void http2_response_send_data(HTTP2Session *session, HTTP2Stream *stream, const 
     }
 
     if (is_end) {
-        stream->state = 4; // Set state stream ke CLOSED
+        stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // Set state stream ke CLOSED
         //fprintf(stderr, "[H2-DATA][DEBUG] Stream %u state set to CLOSED (4)\n", stream->stream_id);
     }
 

@@ -194,14 +194,16 @@ bool fcgi_upstream_start(void) {
 
 void fcgi_upstream_stop(void) {
     pthread_mutex_lock(&fcgi_upstream.lock);
-    for (int i = 0; i < fcgi_upstream.slots; i++) {
-        if (fcgi_upstream.connections[i].sockfd != -1) {
-            close(fcgi_upstream.connections[i].sockfd);
-            fcgi_upstream.connections[i].sockfd = -1;
+    if (fcgi_upstream.connections) {
+        for (int i = 0; i < fcgi_upstream.slots; i++) {
+            if (fcgi_upstream.connections[i].sockfd != -1) {
+                close(fcgi_upstream.connections[i].sockfd);
+                fcgi_upstream.connections[i].sockfd = -1;
+            }
         }
+        free(fcgi_upstream.connections);
+        fcgi_upstream.connections = NULL;
     }
-    free(fcgi_upstream.connections);
-    fcgi_upstream.connections = NULL;
     pthread_mutex_unlock(&fcgi_upstream.lock);
     pthread_mutex_destroy(&fcgi_upstream.lock);
     write_log("[UPSTREAM] Upstream manager destroyed successfully.");
@@ -210,6 +212,7 @@ void fcgi_upstream_stop(void) {
 int fcgi_upstream_acquire(const char *target, int port) {
     bool is_unix = (port == 0 || port == -1);
     int idx = get_backend_index(target, port);
+    if (idx < 0 || idx >= 3) idx = 0;
     int final_sock = -1;
 
     // Ambil jatah kuota adaptif berdasarkan grup backend
@@ -342,21 +345,27 @@ void fcgi_upstream_release(int sockfd) {
     pthread_mutex_lock(&fcgi_upstream.lock);
 
     bool found = false;
-    for (int i = 0; i < fcgi_upstream.slots; i++) {
-        if (fcgi_upstream.connections[i].sockfd == sockfd) {
-            int idx = get_backend_index(
-                fcgi_upstream.connections[i].is_unix ? fcgi_upstream.connections[i].target_path : NULL, 
-                fcgi_upstream.connections[i].target_port
-            );
+    if (fcgi_upstream.connections) {
+        for (int i = 0; i < fcgi_upstream.slots; i++) {
+            if (fcgi_upstream.connections[i].sockfd == sockfd) {
+                int idx = get_backend_index(
+                    fcgi_upstream.connections[i].is_unix ? fcgi_upstream.connections[i].target_path : NULL, 
+                    fcgi_upstream.connections[i].target_port
+                );
 
-            fcgi_upstream.connections[i].in_use = false;
+                fcgi_upstream.connections[i].in_use = false;
 
-            // Kurangi penghitung aktif dan kembalikan slot idle
-            atomic_fetch_sub(&fcgi_upstream.active_counts[idx], 1);
-            fcgi_upstream.current_idle_count++;
-            
-            found = true;
-            break;
+                // Kurangi penghitung aktif dan kembalikan slot idle
+                // Angka 3 ini menunjukkan jumlah backend yang tersedia
+                // 0 = PHP, 1 : Rust, 2 : Python
+                if (idx >= 0 && idx < 3) {
+                    atomic_fetch_sub(&fcgi_upstream.active_counts[idx], 1);
+                }
+                fcgi_upstream.current_idle_count++;
+                
+                found = true;
+                break;
+            }
         }
     }
     

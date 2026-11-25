@@ -15,6 +15,69 @@
 
 #define PATH_MAX 4096
 
+static int equals_ci(const char *a, size_t len, const char *b) {
+    size_t blen = strlen(b);
+    if (len != blen) return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int starts_with_dot_env_ci(const char *seg, size_t len) {
+    if (len < 4) return 0;
+    const char prefix[] = ".env";
+    for (size_t i = 0; i < 4; i++) {
+        if (tolower((unsigned char)seg[i]) != prefix[i]) {
+            return 0;
+        }
+    }
+    return (len == 4 || seg[4] == '.');
+}
+
+int http_is_forbidden_uri(const char *uri) {
+    if (!uri || uri[0] == '\0') return 0;
+
+    const char *q = strchr(uri, '?');
+    size_t path_len = q ? (size_t)(q - uri) : strlen(uri);
+
+    const char *p = uri;
+    const char *end = uri + path_len;
+
+    while (p < end) {
+        while (p < end && *p == '/') p++;
+        if (p >= end) break;
+
+        const char *seg_start = p;
+        while (p < end && *p != '/') p++;
+        size_t seg_len = (size_t)(p - seg_start);
+
+        if (equals_ci(seg_start, seg_len, "..")) {
+            return 1;
+        }
+
+        if (starts_with_dot_env_ci(seg_start, seg_len) ||
+            equals_ci(seg_start, seg_len, ".git") ||
+            equals_ci(seg_start, seg_len, ".htaccess") ||
+            equals_ci(seg_start, seg_len, ".htroute") ||
+            equals_ci(seg_start, seg_len, "vendor") ||
+            equals_ci(seg_start, seg_len, "storage") ||
+            equals_ci(seg_start, seg_len, "app") ||
+            equals_ci(seg_start, seg_len, "bootstrap") ||
+            equals_ci(seg_start, seg_len, "config") ||
+            equals_ci(seg_start, seg_len, "database") ||
+            equals_ci(seg_start, seg_len, "resources") ||
+            equals_ci(seg_start, seg_len, "routes") ||
+            equals_ci(seg_start, seg_len, "tests")) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 // Fungsi untuk men-dekode URL
 // Contoh : ?nama=Eko+hHeri
 // Menjadi : ?nama = Eko Heri

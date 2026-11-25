@@ -53,7 +53,7 @@ typedef struct {
 } HTTP2FrameHeader;
  
 /**
- * State sebuah Stream (RFC 7540)
+ * state lifecycle stream menurut RFC 7540 Section 5.1
  */
 typedef enum {
     HTTP2_STATE_IDLE,
