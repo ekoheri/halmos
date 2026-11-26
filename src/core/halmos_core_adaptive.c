@@ -88,8 +88,6 @@ static void core_adaptive_set_policy(float threshold, int spawn_step, int timeou
 
 static uint64_t timespec_diff_us(const struct timespec *start, const struct timespec *end);
 
-static void core_adaptive_set_policy(float threshold, int spawn_step, int timeout_idle);
-
 static void runtime_record_task(uint64_t total_cpu_us, uint64_t total_wall_us, uint64_t resumes);
 
 static void* runtime_autoscale_evaluator(void *arg);
@@ -456,7 +454,7 @@ void calculate_memory_budgets() {
     bool is_rust   = (config.rust.node_count > 0 || strlen(config.rust.ext) > 0);
 
     int active_count = (is_php ? 1 : 0) + (is_python ? 1 : 0) + (is_rust ? 1 : 0);
-    if (active_count == 0) active_count = 1;
+    //if (active_count == 0) active_count = 1;
 
     // Alokasi proporsional backend
     adaptive_hw_aware.php_budget_mb = 0;
@@ -503,6 +501,12 @@ void calculate_worker_capacity(void) {
     int max_by_ram = (php_mem > 0 ? (int)(php_budget_bytes / php_mem) : 0) +
                      (python_mem > 0 ? (int)(python_budget_bytes / python_mem) : 0) +
                      (rust_mem > 0 ? (int)(rust_budget_bytes / rust_mem) : 0);
+
+    // --- PENAMBAHAN UNTUK MODE SERVER STATIS (TANPA BACKEND AKTIF) ---
+    if (max_by_ram == 0 && adaptive_hw_aware.available_for_web_mb > 0) {
+        // Asumsi budget aman per static worker ~2 MB (stack 256 KB + buffer socket)
+        max_by_ram = (int)(adaptive_hw_aware.available_for_web_mb / 2UL);
+    }
 
     // --- PENYESUAIAN BATAS MINIMUM DINAMIS (RAMAH HARDWARE KECIL) ---
     int absolute_min_workers = (adaptive_hw_aware.num_cores < 2) ? 2 : 4;

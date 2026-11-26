@@ -8,8 +8,8 @@
 
 // #define NUM_QUEUES 4
 
-int core_event_loop_start();
-void core_event_loop_run();
+int core_event_loop_start(void);
+void core_event_loop_run(void);
 void core_event_loop_destroy(void);
 void core_event_loop_stop(void);
 

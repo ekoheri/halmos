@@ -1,7 +1,6 @@
 #ifndef HALMOS_GLOBAL_H
 #define HALMOS_GLOBAL_H
 
-#include "halmos_global.h"
 #include "halmos_core_config.h"
 #include "halmos_core_adaptive.h"
 #include "halmos_core_queue.h"

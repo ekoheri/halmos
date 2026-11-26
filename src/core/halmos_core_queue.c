@@ -194,8 +194,10 @@ int core_queue_pop(TaskQueue *q, halmos_event_t *out_event, struct timeval *arri
         *out_event = tmp->event;
     }
     int sock = tmp->event.fd;
-    *arrival = tmp->arrival_time;
-   
+    if (arrival) {
+        *arrival = tmp->arrival_time;
+    }
+  
     q->head = q->head->next;
     if (q->head == NULL) q->tail = NULL;
     q->count--;

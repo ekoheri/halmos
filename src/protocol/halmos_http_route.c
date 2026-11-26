@@ -183,8 +183,8 @@ static RouteTable* match_in_table(RouteTable *table, int count, const char *uri)
 
     for (int i = 0; i < count; i++) {
         size_t source_len = strlen(table[i].source);
-        fprintf(stderr, "[DEBUG_ROUTE] loop[%d]: uri='%s', src='%s', len=%zu, cmp=%d\n",
-                i, uri, table[i].source, source_len, strncmp(uri, table[i].source, source_len));
+        //fprintf(stderr, "[DEBUG_ROUTE] loop[%d]: uri='%s', src='%s', len=%zu, cmp=%d\n",
+        //        i, uri, table[i].source, source_len, strncmp(uri, table[i].source, source_len));
         if (source_len > 0 && strncmp(uri, table[i].source, source_len) == 0) {
             if (source_len > max_len) {
                 max_len = source_len;
@@ -198,8 +198,8 @@ static RouteTable* match_in_table(RouteTable *table, int count, const char *uri)
 RouteTable* http_route_match(VHostEntry *vh, const char *uri) {
     static _Thread_local RouteTable tls_match;
 
-    fprintf(stderr, "[DEBUG_ROUTE] match masuk: uri=%s, vh=%p, vh_routes=%d, g_total_routes=%d\n",
-            uri ? uri : "NULL", (void*)vh, vh ? vh->total_routes : -1, g_total_routes);
+    //fprintf(stderr, "[DEBUG_ROUTE] match masuk: uri=%s, vh=%p, vh_routes=%d, g_total_routes=%d\n",
+    //        uri ? uri : "NULL", (void*)vh, vh ? vh->total_routes : -1, g_total_routes);
     if (!uri) return NULL;
 
     // 1. Cek rute spesifik Virtual Host jika tersedia
@@ -273,8 +273,8 @@ void http_route_apply_logic(RouteTable *match, const char *original_uri, char *o
             var_idx++;
         }
     }
-    fprintf(stderr, "[DEBUG_ROUTE] apply_logic: uri=%s -> target=%s, query=%s, path=%s\n",
-            original_uri, out_target, out_query, out_path_info);
+    //fprintf(stderr, "[DEBUG_ROUTE] apply_logic: uri=%s -> target=%s, query=%s, path=%s\n",
+    //        original_uri, out_target, out_query, out_path_info);
 }
 
 
@@ -379,8 +379,8 @@ void route_load(const char *path_route) {
     memcpy(g_routes, temp_routes, sizeof(RouteTable) * (size_t)temp_count);
     g_total_routes = temp_count;
 
-    fprintf(stderr, "[DEBUG_ROUTE] route_load selesai: path=%s, g_total_routes=%d\n",
-            path_route, g_total_routes);
+    //fprintf(stderr, "[DEBUG_ROUTE] route_load selesai: path=%s, g_total_routes=%d\n",
+    //        path_route, g_total_routes);
     write_log("[ROUTER] Successfully loaded %d routes from config", g_total_routes);
 }
 

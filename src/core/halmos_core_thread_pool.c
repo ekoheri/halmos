@@ -22,14 +22,21 @@ static void mark_worker_idle(TaskQueue *q);
  ********************************************************************/
 void core_thread_pool_start(void) {
     int initial_workers = adaptive_hw_aware.worker_min;
+    int actually_spawned = 0;
     
     // Buat worker thread sejumlah worker_min dengan status DETACHED
     for (int i = 0; i < initial_workers; i++) {
         pthread_t tid;
         if (spawn_detached_worker(&tid, core_thread_pool_worker, &global_queue) != 0) {
             write_log_error_code(ERR_CORE_INIT_WORKER, i);
+        } else {
+            actually_spawned++;
         }
     }
+
+    pthread_mutex_lock(&global_queue.lock);
+    global_queue.total_workers = actually_spawned;
+    pthread_mutex_unlock(&global_queue.lock);
 }
 
 /********************************************************************
@@ -91,10 +98,13 @@ void *core_thread_pool_worker(void *arg) {
                       event_item.fd, event_item.generation);
             mark_worker_idle(&global_queue);
             
-            // PASTIKAN: Cek apakah server sudah shutdown agar worker tidak looping selamanya
-            if (!global_queue.is_running && global_queue.head == NULL) {
-                break;
-            }
+            // Kondisi ini sudah ada di core_queue_pop. Jadi baris pengecekan ini sudah tidak ada gunanya lagi.
+            // Jika baris ini dipertahankan, maka akan membuat total_workers tidak berkurang dan tidk memicu
+            // pthread_cond_signal(&global_queue.exit_cond)`. 
+            // Akibatnya deadlock / hang saat shutdown (core_thread_pool_stop() menunggu exit_cond selamanya)
+            //if (!global_queue.is_running && global_queue.head == NULL) {
+            //    break;
+            //}
             continue;
         }
  
@@ -110,9 +120,13 @@ void *core_thread_pool_worker(void *arg) {
             core_conn_t_unlock(conn);
             mark_worker_idle(&global_queue);
             
-            if (!global_queue.is_running && global_queue.head == NULL) {
-                break;
-            }
+            // Kondisi ini sudah ada di core_queue_pop. Jadi baris pengecekan ini sudah tidak ada gunanya lagi.
+            // Jika baris ini dipertahankan, maka akan membuat total_workers tidak berkurang dan tidk memicu
+            // pthread_cond_signal(&global_queue.exit_cond)`. 
+            // Akibatnya deadlock / hang saat shutdown (core_thread_pool_stop() menunggu exit_cond selamanya)
+            //if (!global_queue.is_running && global_queue.head == NULL) {
+            //    break;
+            //}
             continue;
         }
 

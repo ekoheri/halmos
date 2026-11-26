@@ -43,8 +43,12 @@ int core_conn_t_init(void) {
  
         // Inisialisasi Mutex Per Slot FD
         if (pthread_mutex_init(&g_connections[i].io_lock, NULL) != 0) {
-            //write_log_error("[ERR] Failed to init io_lock for FD slot %u", i);
             write_log_error_code(ERR_CORE_IO_LOCK, i);
+            for (uint32_t j = 0; j < i; j++) {
+                pthread_mutex_destroy(&g_connections[j].io_lock);
+            }
+            free(g_connections);
+            g_connections = NULL;
             return -1;
         }
     }

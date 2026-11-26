@@ -90,6 +90,8 @@ int core_event_loop_start(void) {
     if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, sock_server, &ev) < 0) {
         //write_log_error("[FATAL] Failed to add sock_server to epoll: %s", strerror(errno));
         write_log_error_code(ERR_CORE_EPOLL_ADD_SOCK, strerror(errno));
+        close(shutdown_pipe[0]);
+        close(shutdown_pipe[1]);
         close(sock_server);
         close(epoll_fd);
         free(events);
@@ -101,6 +103,8 @@ int core_event_loop_start(void) {
     ev_pipe.data.fd = shutdown_pipe[0];
     ev_pipe.events = EPOLLIN;
     if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, shutdown_pipe[0], &ev_pipe) < 0) {
+        close(shutdown_pipe[0]);
+        close(shutdown_pipe[1]);
         close(sock_server);
         close(epoll_fd);
         free(events);
@@ -123,6 +127,17 @@ int core_event_loop_start(void) {
     admission_ctrl = core_admission_init();
     if (!admission_ctrl) {
         write_log_error("[CRIT] Failed to initialize Admission Control module");
+        if (bridge_fd >= 0) {
+            close(bridge_fd);
+            unlink("/tmp/halmos_bridge.sock");
+            bridge_fd = -1;
+        }
+        close(shutdown_pipe[0]);
+        close(shutdown_pipe[1]);
+        close(sock_server);
+        close(epoll_fd);
+        free(events);
+        events = NULL;
         return -1;
     }
  
@@ -130,7 +145,7 @@ int core_event_loop_start(void) {
     return 0; // PERBAIKAN: Return 0 jika sukses
 }
  
-void core_event_loop_run() {
+void core_event_loop_run(void) {
     while (server_running) {
         int num_fds = epoll_wait(epoll_fd, events, adaptive_hw_aware.event_batch_size, 100); // awalnya -1
         if (num_fds < 0) {
@@ -275,49 +290,6 @@ void core_event_loop_run() {
             }
         }
     }
-
-    // Cleanup resources setelah loop berhenti
-    // dipindah ke core_event_loop_destroy.
-    /*
-    if (shutdown_pipe[0] >= 0) {
-        close(shutdown_pipe[0]);
-        shutdown_pipe[0] = -1;
-    }
-    if (shutdown_pipe[1] >= 0) {
-        close(shutdown_pipe[1]);
-        shutdown_pipe[1] = -1;
-    }
- 
-    // Cleanup Resource Admission Control saat server berhenti
-    if (admission_ctrl) {
-        core_admission_destroy(admission_ctrl);
-        admission_ctrl = NULL;
-    }
-
-    // Cleanup resources setelah loop berhenti
-    if (bridge_fd >= 0) {
-        close(bridge_fd);
-        unlink("/tmp/halmos_bridge.sock");
-        bridge_fd = -1;
-    }
-    
-    if (sock_server >= 0) {
-        close(sock_server);
-        sock_server = -1;
-    }
-    
-    if (epoll_fd >= 0) {
-        close(epoll_fd);
-        epoll_fd = -1;
-    }
-    
-    if (events) {
-        free(events);
-        events = NULL;
-    }
- 
-    write_log("[CORE] Server stopped. Resource cleanup complete."); 
-    */
 }
 
 void core_event_loop_destroy(void) {
@@ -412,6 +384,13 @@ void core_event_loop_cleanup_connection(int sock_client) {
     if (conn) {
         // Kunci slot untuk mengamankan SSL free & close() dari worker
         core_conn_t_lock(conn);
+
+        // Guard idempotensi: jika koneksi sudah di-cleanup oleh thread lain dan belum diaktivasi ulang,
+        // batalkan pembersihan ganda agar tidak melakukan double close pada FD yang sudah di-recycle.
+        if (!atomic_load(&conn->active) && atomic_load(&conn->state) == CONN_STATE_DEAD) {
+            core_conn_t_unlock(conn);
+            return;
+        }
  
         atomic_store(&conn->active, false);
         atomic_store(&conn->state, CONN_STATE_DEAD);
