@@ -67,6 +67,7 @@ int http1_manager_session(halmos_conn_t *conn) {
     HTTP1Session *session = (HTTP1Session *)conn->protocol_session;
     int sock_client = conn->fd;
     bool is_tls = (conn->ssl != NULL);
+    bool session_destroyed = false;
 
     struct timespec cpu_tick_start;
     core_adaptive_telemetry_tick_begin(&session->telemetry, &cpu_tick_start);
@@ -94,6 +95,9 @@ int http1_manager_session(halmos_conn_t *conn) {
     // =========================================================================
     if (session->state == STATE_HANDLE_REQUEST) {
         res = http1_manager_routing_bridge(conn, session);
+        if (conn->protocol_session == NULL) {
+            session_destroyed = true;
+        }
         goto done;
     }
 
@@ -114,8 +118,9 @@ int http1_manager_session(halmos_conn_t *conn) {
     }
 
 done:
-    // AKHIRI TICK: Dijamin 100% terpanggil terlepas dari state mana pun yang selesai!
-    core_adaptive_telemetry_tick_end(&session->telemetry, &cpu_tick_start);
+    if (!session_destroyed && conn->protocol_session != NULL) {
+        core_adaptive_telemetry_tick_end(&session->telemetry, &cpu_tick_start);
+    }
     
     return res;
 }
@@ -306,11 +311,20 @@ int http1_manager_routing_bridge(halmos_conn_t *conn, HTTP1Session *session) {
     bool is_tls = (conn->ssl != NULL);
 
     if (session->req.is_upgrade && strcmp(session->req.uri, "/ws") == 0) {
-        ws_upgrade_handshake(sock_client, &session->req);
+        int hs_res = ws_upgrade_handshake(sock_client, &session->req);
+        if (hs_res < 0) {
+            if (hs_res == -2) {
+                return 3;
+            }
+            return 0;
+        }
+
+        write_log_access("WS", session->req.client_ip, session->req.method, session->req.uri, 101, 0);
         halmos_set_websocket_fd(sock_client, true);
-        http1_parser_free_memory(&session->req);
+        http1_session_destroy(session);
         conn->protocol_session = NULL;
-        return 1; 
+        conn->protocol_session_destroy = NULL;
+        return 2;
     }
 
     int backend_type = -1;

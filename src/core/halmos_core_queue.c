@@ -50,6 +50,11 @@ void core_queue_destroy(void) {
         Task *tmp = curr;
         curr = curr->next;
         if (tmp->event.fd >= 0) {
+            if (tmp->event.fd == 0) {
+                fprintf(stderr, "[CLOSE-FD0] closing fd=0 at %s:%d (gen=%u)\n",
+                        __FILE__, __LINE__, tmp->event.generation);
+                fflush(stderr);
+            }
             core_conn_t_deactivate(tmp->event.fd);
             close(tmp->event.fd);
         }

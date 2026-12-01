@@ -1,5 +1,6 @@
 #include "halmos_ws_registry.h"
 #include "halmos_ws_system.h"
+#include "halmos_core_event_loop.h"
 #include "halmos_log.h"
 
 #include <stdlib.h>
@@ -215,6 +216,68 @@ void ws_registry_remove(int fd) {
 }
 
 void ws_registry_broadcast(const char *message) {
+    if (!message) return;
+    size_t msg_len = strlen(message);
+    if (msg_len > 65535) return;
+
+    size_t max_frame_len = 4 + msg_len;
+    unsigned char *frame = malloc(max_frame_len);
+    if (!frame) return;
+
+    size_t frame_len = ws_system_build_frame(frame, message, msg_len);
+    if (frame_len == 0) {
+        free(frame);
+        return;
+    }
+
+    pthread_mutex_lock(&registry.registry_lock);
+
+    for (int i = 0; i < MAX_WS_CLIENTS; i++) {
+        HalmosWSClient *c = registry.clients[i];
+        if (c != NULL && c->is_active) {
+            pthread_mutex_lock(&c->client_lock);
+            if (c->is_active) {
+                if (c->is_http2) {
+                    ws_system_send_text_h2(c->fd, c->stream_id, message, NULL);
+                } else {
+                    ssize_t sent = 0;
+                    if (c->ssl) {
+                        int r = SSL_write(c->ssl, frame, (int)frame_len);
+                        if (r <= 0) {
+                            int err = SSL_get_error(c->ssl, r);
+                            if (err != SSL_ERROR_WANT_WRITE && err != SSL_ERROR_WANT_READ) {
+                                c->is_active = false;
+                            }
+                        } else {
+                            sent = r;
+                        }
+                    } else {
+                        sent = send(c->fd, frame, frame_len, MSG_NOSIGNAL);
+                        if (sent < 0) {
+                            if (errno == EPIPE || errno == ECONNRESET) {
+                                c->is_active = false;
+                            }
+                        }
+                    }    
+                    /*} else {
+                        sent = send(c->fd, frame, frame_len, MSG_NOSIGNAL);
+                        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                            c->is_active = false;
+                        }
+                    }*/
+                    (void)sent;
+                }
+            }
+            pthread_mutex_unlock(&c->client_lock);
+        }
+    }
+
+    pthread_mutex_unlock(&registry.registry_lock);
+    free(frame);
+}
+
+/*
+void ws_registry_broadcast(const char *message) {
     size_t msg_len = strlen(message);
     unsigned char frame[65535]; 
     size_t frame_len = ws_system_build_frame(frame, message, msg_len); 
@@ -242,6 +305,7 @@ void ws_registry_broadcast(const char *message) {
     }
     pthread_mutex_unlock(&registry.registry_lock);
 }
+*/    
 
 void ws_registry_destroy(void) {
     pthread_mutex_lock(&registry.registry_lock);
@@ -334,6 +398,31 @@ void ws_registry_reaper(void) {
         HalmosWSClient *c = registry.clients[i];
         if (c != NULL && c->is_active) {
             if (difftime(now, c->last_seen) > timeout_limit) {
+                c->is_active = false;
+                dead_fds[dead_count++] = c->fd;
+            }
+        }
+    }
+    pthread_mutex_unlock(&registry.registry_lock);
+
+    for (int i = 0; i < dead_count; i++) {
+        //write_log("[REAPER] Cleaning up ghost connection: FD %d", dead_fds[i]);
+        core_event_loop_cleanup_connection(dead_fds[i]);
+    }
+}
+
+/*
+void ws_registry_reaper(void) {
+    time_t now = time(NULL);
+    int timeout_limit = 90; 
+    int dead_fds[MAX_WS_CLIENTS];
+    int dead_count = 0;
+
+    pthread_mutex_lock(&registry.registry_lock);
+    for (int i = 0; i < MAX_WS_CLIENTS; i++) {
+        HalmosWSClient *c = registry.clients[i];
+        if (c != NULL && c->is_active) {
+            if (difftime(now, c->last_seen) > timeout_limit) {
                 dead_fds[dead_count++] = c->fd;
             }
         }
@@ -346,6 +435,8 @@ void ws_registry_reaper(void) {
         ws_registry_remove(dead_fds[i]);
     }
 }
+*/
+
 
 /* =================================================================================
  * BLOK 3: Cluster Pub/Sub & User Identity
@@ -538,7 +629,41 @@ bool ws_registry_validate_session(int fd, uint64_t session_id) {
 /* =================================================================================
  * BLOK 4: Cluster Low-Level Driver
  * ================================================================================= */
+static void ws_registry_send_ping(int fd, SSL *ssl) {
+    unsigned char frame[2] = {0x89, 0x00};
 
+    if (ssl) {
+        SSL_write(ssl, frame, 2);
+    } else {
+        send(fd, frame, 2, MSG_NOSIGNAL);
+    }
+}
+
+static void ws_registry_send_text(int fd, SSL *ssl, const char *message) {
+    if (!message) return;
+    size_t len = strlen(message);
+    if (len > 65535) return;
+
+    size_t header_len = (len <= 125) ? 2 : 4;
+    unsigned char *frame = malloc(header_len + len);
+    if (!frame) return;
+
+    size_t total_len = ws_system_build_frame(frame, message, len);
+    if (total_len == 0) {
+        free(frame);
+        return;
+    }
+
+    if (ssl) {
+        SSL_write(ssl, frame, (int)total_len);
+    } else {
+        send(fd, frame, total_len, MSG_NOSIGNAL);
+    }
+
+    free(frame);
+}
+
+/* 
 static void ws_registry_send_ping(int fd, SSL *ssl) {
     unsigned char frame[2] = {0x89, 0x00};
 
@@ -577,6 +702,7 @@ static void ws_registry_send_text(int fd, SSL *ssl, const char *message) {
         send(fd, frame, total_len, MSG_NOSIGNAL);
     }
 }
+*/
 
 static unsigned long hash_topic(const char *str) {
     unsigned long hash = 5381;

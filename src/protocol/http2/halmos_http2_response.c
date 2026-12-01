@@ -103,7 +103,7 @@ void http2_response_send_data(HTTP2Session *session, HTTP2Stream *stream, const 
         if (is_end) {
             //fprintf(stderr, "[H2-DATA][DEBUG] Stream %u: Sending empty DATA frame with END_STREAM (0x01)\n", stream->stream_id);
             http2_frame_send(session->fd, session->is_tls, 0x00, 0x01, stream->stream_id, NULL, 0);
-            stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // State Closed
+            stream->state = HTTP2_STATE_CLOSED;//6 //4; // State Closed
         }
         pthread_mutex_unlock(&session->streams_lock);
         return;
@@ -135,7 +135,7 @@ void http2_response_send_data(HTTP2Session *session, HTTP2Stream *stream, const 
     }
 
     if (is_end) {
-        stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // Set state stream ke CLOSED
+        stream->state = HTTP2_STATE_CLOSED;//6 //4; // Set state stream ke CLOSED
         //fprintf(stderr, "[H2-DATA][DEBUG] Stream %u state set to CLOSED (4)\n", stream->stream_id);
     }
 
@@ -143,7 +143,8 @@ void http2_response_send_data(HTTP2Session *session, HTTP2Stream *stream, const 
 }
 
 void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stream, char *raw_headers, unsigned char flags) {
-    if (!raw_headers) {
+    /* [PERBAIKAN] Tambahkan validasi pointer session dan stream selain raw_headers */
+    if (!raw_headers || !session || !stream) {
         return;
     }
 
@@ -154,7 +155,8 @@ void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stre
         return;
     }
 
-    int pos = 0;
+    /* [PERBAIKAN] Ubah tipe pos dari int ke size_t agar konsisten dengan ukuran buffer/panjang string */
+    size_t pos = 0;
     int final_status = 200;
     bool has_location = false;
 
@@ -181,30 +183,38 @@ void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stre
 
     // 4. ENCODE PSEUDO-HEADER :status KE HPACK BUFFER
     switch (final_status) {
-        case 200: hpack_buf[pos++] = 0x88; break; 
-        case 204: hpack_buf[pos++] = 0x89; break; 
-        case 304: hpack_buf[pos++] = 0x8B; break; 
-        case 400: hpack_buf[pos++] = 0x8C; break; 
-        case 404: hpack_buf[pos++] = 0x8D; break; 
-        case 500: hpack_buf[pos++] = 0x8E; break; 
+        case 200: hpack_buf[pos++] = 0x88; break;
+        case 204: hpack_buf[pos++] = 0x89; break;
+        case 304: hpack_buf[pos++] = 0x8B; break;
+        case 400: hpack_buf[pos++] = 0x8C; break;
+        case 404: hpack_buf[pos++] = 0x8D; break;
+        case 500: hpack_buf[pos++] = 0x8E; break;
         default: {
             hpack_buf[pos++] = 0x08; // Name Index 8 (:status)
-            char s_str[10];
+            char s_str[16];
             int s_len = snprintf(s_str, sizeof(s_str), "%d", final_status);
-            
-            if (s_len < 127) {
-                hpack_buf[pos++] = (unsigned char)s_len;
-            } else {
-                hpack_buf[pos++] = 0x7F; 
+            if (s_len > 0) {
+                /* [PERBAIKAN] Lengkapi encoding integer 7-bit jika s_len >= 127 (RFC 7541 Sec. 5.1) */
+                if (s_len < 127) {
+                    hpack_buf[pos++] = (unsigned char)s_len;
+                } else {
+                    hpack_buf[pos++] = 0x7F;
+                    size_t rem = (size_t)s_len - 127;
+                    while (rem >= 128) {
+                        hpack_buf[pos++] = (unsigned char)((rem & 0x7F) | 0x80);
+                        rem >>= 7;
+                    }
+                    hpack_buf[pos++] = (unsigned char)rem;
+                }
+                memcpy(hpack_buf + pos, s_str, (size_t)s_len);
+                pos += (size_t)s_len;
             }
-            memcpy(hpack_buf + pos, s_str, (size_t)s_len);
-            pos += s_len;
             break;
         }
     }
 
     // 5. PARSING BARIS DEMI BARIS HEADER DARI FASTCGI
-    char *saveptr;
+    char *saveptr = NULL;
     char *headers_copy = strdup(raw_headers);
     if (!headers_copy) {
         free(hpack_buf);
@@ -212,7 +222,7 @@ void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stre
     }
 
     char *line = strtok_r(headers_copy, "\r\n", &saveptr);
-    
+
     while (line != NULL) {
         char *colon = strchr(line, ':');
         if (colon) {
@@ -227,37 +237,61 @@ void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stre
                 v_end--;
             }
             while (isspace((unsigned char)*value)) value++;
-            
+
             for (char *p = key; *p; p++) *p = (char)tolower((unsigned char)*p);
 
-            if (strcmp(key, "status") == 0) {
-                line = strtok_r(NULL, "\r\n", &saveptr);
-                continue;
+            /* [PERBAIKAN] Buang header "status" dan header connection-specific sesuai RFC 7540 Sec. 8.1.2.2 */
+            if (strcmp(key, "status") == 0 ||
+                strcmp(key, "connection") == 0 ||
+                strcmp(key, "keep-alive") == 0 ||
+                strcmp(key, "proxy-connection") == 0 ||
+                strcmp(key, "transfer-encoding") == 0 ||
+                strcmp(key, "upgrade") == 0 ||
+                (strcmp(key, "te") == 0 && strcasecmp(value, "trailers") != 0)) {
+                    line = strtok_r(NULL, "\r\n", &saveptr);
+                    continue;
             }
 
             size_t klen = strlen(key);
             size_t vlen = strlen(value);
 
-            if ((size_t)pos + klen + vlen + 16 > buf_capacity) {
-                buf_capacity *= 2;
-                unsigned char *new_buf = (unsigned char *)realloc(hpack_buf, buf_capacity);
+            /* [PERBAIKAN] Ganti sekali if-realloc menjadi loop while agar kapasitas selalu cukup untuk header besar */
+            size_t needed = pos + klen + vlen + 32;
+            while (needed > buf_capacity) {
+                size_t next_cap = buf_capacity * 2;
+                /* [PERBAIKAN] Cegah size_t overflow saat menggandakan kapasitas */
+                if (next_cap <= buf_capacity) {
+                    next_cap = needed;
+                }
+                unsigned char *new_buf = (unsigned char *)realloc(hpack_buf, next_cap);
                 if (!new_buf) {
-                    break;
+                    /* [PERBAIKAN] Bebaskan headers_copy dan hpack_buf sebelum return saat realloc gagal */
+                    free(headers_copy);
+                    free(hpack_buf);
+                    return;
                 }
                 hpack_buf = new_buf;
+                buf_capacity = next_cap;
             }
 
-            hpack_buf[pos++] = 0x00; 
-            
+            // Literal Header Field without Indexing - New Name (0x00)
+            hpack_buf[pos++] = 0x00;
+
+            /* [PERBAIKAN] Hapus pemotongan klen = 127 dan tulis sisa integer 7-bit (rem = klen - 127) sesuai RFC 7541 */
             if (klen < 127) {
                 hpack_buf[pos++] = (unsigned char)klen;
             } else {
-                klen = 127;
                 hpack_buf[pos++] = 0x7F;
+                size_t rem = klen - 127;
+                while (rem >= 128) {
+                    hpack_buf[pos++] = (unsigned char)((rem & 0x7F) | 0x80);
+                    rem >>= 7;
+                }
+                hpack_buf[pos++] = (unsigned char)rem;
             }
             memcpy(hpack_buf + pos, key, klen);
-            pos += (int)klen;
-            
+            pos += klen;
+
             if (vlen < 127) {
                 hpack_buf[pos++] = (unsigned char)vlen;
             } else {
@@ -270,7 +304,7 @@ void http2_response_send_complex_header(HTTP2Session *session, HTTP2Stream *stre
                 hpack_buf[pos++] = (unsigned char)rem;
             }
             memcpy(hpack_buf + pos, value, vlen);
-            pos += (int)vlen;
+            pos += vlen;
         }
         line = strtok_r(NULL, "\r\n", &saveptr);
     }

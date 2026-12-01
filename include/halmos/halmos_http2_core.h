@@ -68,12 +68,6 @@ typedef enum {
 /**
  * HPACK Dynamic Table Entry
  */
-/*typedef struct {
-    char *name;
-    char *value;
-    uint32_t entry_size; // Dihitung: name_len + value_len + 32 (RFC overhead)
-} HPACKEntry;*/
- 
 typedef struct {
     char name[HPACK_NAME_MAX];
     char value[HPACK_VALUE_MAX];

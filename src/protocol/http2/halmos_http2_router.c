@@ -78,7 +78,7 @@ void http2_router_bridge(HTTP2Session *session, HTTP2Stream *stream) {
             http2_response_send_data(session, stream, "<h1>404 Not Found</h1>", 21, true);
             write_log_access("HTTP/2", req->client_ip, req->method, req->uri, 404, 21);
             
-            stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4; // Tandai stream selesai/ditutup
+            stream->state = HTTP2_STATE_CLOSED;//6 //4; // Tandai stream selesai/ditutup
             return; // Hentikan eksekusi, cegah alokasi FastCGI yang sia-sia!
         }
         free(safe_path);
@@ -112,7 +112,7 @@ void route_fastcgi_backend(HTTP2Session *session, HTTP2Stream *stream, RequestHe
         write_log_error_code(ERR_PROTO_H2_FCGI_ACQ, req->uri ? req->uri : "/");
         http2_response_send_header(session, stream, 502);
         http2_response_send_data(session, stream, "Bad Gateway", 11, true);
-        stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4;
+        stream->state = HTTP2_STATE_CLOSED;//6 //4;
         return;
     }
 
@@ -223,7 +223,7 @@ void route_static_file(HTTP2Session *session, HTTP2Stream *stream, RequestHeader
         http2_response_send_data(session, stream, "Not Found", 9, true);
         write_log_access("HTTP/2", req->client_ip, req->method, req->uri, 404, 9);
         if (safe_path) free(safe_path);
-        stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4;
+        stream->state = HTTP2_STATE_CLOSED;//6 //4;
         return;
     }
 
@@ -232,7 +232,7 @@ void route_static_file(HTTP2Session *session, HTTP2Stream *stream, RequestHeader
         http2_response_send_header(session, stream, 403);
         http2_response_send_data(session, stream, "Forbidden", 9, true);
         write_log_access("HTTP/2", req->client_ip, req->method, req->uri, 403, 9);
-        stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4;
+        stream->state = HTTP2_STATE_CLOSED;//6 //4;
     } else {
         http2_response_send_header(session, stream, 200);
         size_t file_size = (size_t)st.st_size;
@@ -241,7 +241,7 @@ void route_static_file(HTTP2Session *session, HTTP2Stream *stream, RequestHeader
             http2_response_send_data(session, stream, NULL, 0, true);
             close(fd);
             write_log_access("HTTP/2", req->client_ip, req->method, req->uri, 200, 0);
-            stream->state = HTTP2_STATE_HALF_CLOSED_LOCAL;//4;
+            stream->state = HTTP2_STATE_CLOSED;// 6 //4;
         } else {
             pthread_mutex_lock(&session->streams_lock);
             stream->file_fd = fd;

@@ -172,7 +172,17 @@ void core_event_loop_run(void) {
             } else if (current_fd == sock_server) {
                 // LOOP ACCEPT: Ambil semua tamu yang antre sampai ludes
                 while (server_running) {
-                    // 1. Terima koneksi terlebih dahulu dari socket listener (non-blocking)
+                    // 1. Guard FD 0 (stdin): cegah kernel mengalokasikan fd=0 ke socket klien baru
+                    // saat descriptor 0 tertutup/EBADF, yang bisa memicu WebSocket Code 1006.
+                    if (fcntl(0, F_GETFD) < 0) {
+                        int devnull = open("/dev/null", O_RDWR);
+                        if (devnull >= 0 && devnull != 0) {
+                            dup2(devnull, 0);
+                            close(devnull);
+                        }
+                    }
+
+                    // 2. Terima koneksi terlebih dahulu dari socket listener (non-blocking)
                     struct sockaddr_in client_addr;
                     socklen_t addr_len = sizeof(client_addr);
                     int sock_client = accept(sock_server, (struct sockaddr *)&client_addr, &addr_len);
@@ -183,8 +193,6 @@ void core_event_loop_run(void) {
                         }
                         if (errno == EINTR) continue;
  
-                        // Tambahkan keterangan errno biar tidak menebak-nebak
-                        //write_log_error("[ERR] Accept failed:: %s (Errno: %d)", strerror(errno), errno);
                         write_log_error_code(ERR_CORE_ACCEPT_FAIL, strerror(errno), errno);
 
                         // Jika karena limit file descriptor (EMFILE), kita harus berhenti sebentar
@@ -195,7 +203,7 @@ void core_event_loop_run(void) {
                         break;
                     }
 
-                    // 2. Evaluasi Admission Control SETELAH accept berhasil
+                    // 3. Evaluasi Admission Control SETELAH accept berhasil
                     pthread_mutex_lock(&global_queue.lock);
                     size_t current_q_sz = (size_t)global_queue.count;
                     pthread_mutex_unlock(&global_queue.lock);

@@ -57,21 +57,20 @@ HTTP2Stream* http2_stream_get_or_create(HTTP2Session *session, uint32_t stream_i
         st = calloc(1, sizeof(HTTP2Stream));
         if (!st) {
             pthread_mutex_unlock(&session->streams_lock);
-            //write_log_error("[H2-ERROR] Malloc failed for new stream ID %u", stream_id);
             write_log_error_code(ERR_PROTO_H2_STREAM_MAL, stream_id);
             return NULL;
         }
         st->stream_id = stream_id;
-        st->out_window_size = session->peer_initial_window_size; 
-        st->file_fd = -1;            
+        st->out_window_size = session->peer_initial_window_size;
+        st->file_fd = -1;
         st->http1_compat.is_tls = session->is_tls;
 
         struct sockaddr_storage addr;
         socklen_t addr_len = sizeof(addr);
-        
+
         strncpy(st->http1_compat.client_ip, "0.0.0.0", sizeof(st->http1_compat.client_ip) - 1);
         st->http1_compat.client_ip[sizeof(st->http1_compat.client_ip) - 1] = '\0';
-        
+
         if (getpeername(session->fd, (struct sockaddr*)&addr, &addr_len) == 0) {
             if (addr.ss_family == AF_INET) {
                 struct sockaddr_in *s = (struct sockaddr_in *)&addr;
@@ -81,32 +80,30 @@ HTTP2Stream* http2_stream_get_or_create(HTTP2Session *session, uint32_t stream_i
                 inet_ntop(AF_INET6, &s->sin6_addr, st->http1_compat.client_ip, sizeof(st->http1_compat.client_ip));
             }
         }
- 
-        st->node_next = session->streams_hash[bucket];
-        session->streams_hash[bucket] = st;
-        session->active_stream_count++; 
-    }
 
-    // --- PASTIKAN BUFFER DINAMIS SELALU SIAP & TER-ALLOCATE ---
-    if (!st->fcgi_gather_buf) {
+        // --- INISIALISASI KHUSUS STREAM BARU ---
         st->fcgi_g_capacity = 65536; // 64KB ukuran awal
         st->fcgi_gather_buf = malloc(st->fcgi_g_capacity);
+        if (!st->fcgi_gather_buf) {
+            st->fcgi_g_capacity = 0;
+        } else {
+            memset(st->fcgi_gather_buf, 0, st->fcgi_g_capacity);
+        }
+
+        st->fcgi_g_ptr = 0;
+        st->fcgi_g_sent = 0;
+        st->fcgi_h_ptr = 0;
+        st->fcgi_header_parsed = false;
+        st->fcgi_header_sent = false;
+        st->is_fcgi_active = true;
+        st->state = HTTP2_STATE_OPEN;
+        memset(st->fcgi_header_buf, 0, sizeof(st->fcgi_header_buf));
+
+        st->node_next = session->streams_hash[bucket];
+        session->streams_hash[bucket] = st;
+        session->active_stream_count++;
     }
 
-    st->fcgi_g_ptr = 0;
-    st->fcgi_g_sent = 0;
-    st->fcgi_h_ptr = 0;
-    st->fcgi_header_parsed = false;
-    st->fcgi_header_sent = false;
-    st->is_fcgi_active = true;
-    st->state = HTTP2_STATE_OPEN; // Atau status aktif awal stream Anda
-
-    // Tambahkan ini agar memori fisik benar-benar bersih dari sisa request lama!
-    if (st->fcgi_gather_buf && st->fcgi_g_capacity > 0) {
-        memset(st->fcgi_gather_buf, 0, st->fcgi_g_capacity);
-    }
-    memset(st->fcgi_header_buf, 0, sizeof(st->fcgi_header_buf));
-    
     pthread_mutex_unlock(&session->streams_lock);
     return st;
 }

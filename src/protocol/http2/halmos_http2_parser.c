@@ -82,8 +82,16 @@ void http2_parser_handle_data(HTTP2Session *session, HTTP2FrameHeader *head, con
  
     HTTP2Stream *st = http2_stream_find(session, head->stream_id);
     if (!st) return;
+
+    // Jika panjang 0, tetap proses jika membawa flag END_STREAM (0x01)
+    if (head->length == 0) {
+        if (head->flags & 0x01) {
+            handle_stream_end(session, st);
+        }
+        return;
+    }
     
-    if (!payload || head->length == 0) return;
+    if (!payload) return;
  
     // 1. Intersepsi Jalur WebSocket HTTP/2
     if (st->http1_compat.is_upgrade == true) {
@@ -93,6 +101,8 @@ void http2_parser_handle_data(HTTP2Session *session, HTTP2FrameHeader *head, con
  
     // 2. Jalur Akumulasi Data HTTP/FastCGI Normal
     if (!append_stream_body(session, st, head, payload)) {
+        unsigned char err_payload[4] = {0x00, 0x00, 0x00, 0x07}; // REFUSED_STREAM (0x07)
+        http2_frame_send(session->fd, session->is_tls, 0x03, 0x00, head->stream_id, err_payload, 4);
         return;
     }
  
@@ -161,43 +171,40 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
         if (b & 0x80) { 
             uint32_t index = http2_hpack_decode_int(&pos, end, 0x7F);
             status = http2_hpack_indexed_header(session, index, req);
-        } 
-        else if ((b & 0xC0) == 0x40) { 
+        }
+        else if ((b & 0xC0) == 0x40) {
             uint32_t index = http2_hpack_decode_int(&pos, end, 0x3F);
             char name_buf[HPACK_NAME_MAX] = {0};
             char val_buf[HPACK_VALUE_MAX] = {0};
 
             if (index == 0) {
-                http2_hpack_decode_string_buf(&pos, end, name_buf, sizeof(name_buf));
-                //if (!hpack_decode_string_buf(&pos, end, name_buf, sizeof(name_buf))) {
-                //    status = 400; // HPACK / Compression Error
-                //    break;
-                //}
-            } else {
-                const char *s_name, *s_value;
-                if (http2_hpack_get_header(session, index, &s_name, &s_value)) {
-                    snprintf(name_buf, sizeof(name_buf), "%s", s_name);
+                if (!http2_hpack_decode_string_buf(&pos, end, name_buf, sizeof(name_buf))) {
+                    status = 400;
+                    break;
                 }
+            } else {
+                const char *s_name = NULL, *s_value = NULL;
+                if (http2_hpack_get_header(session, index, &s_name, &s_value) && s_name) {
+                    snprintf(name_buf, sizeof(name_buf), "%s", s_name);
+                } else {
+                    status = 400;
+                    break;
+                }
+            }
 
-                //const char *s_name, *s_value;
-                //if (hpack_get_header(session, index, &s_name, &s_value)) {
-                //    snprintf(name_buf, sizeof(name_buf), "%s", s_name);
-                //} else {
-                //    status = 400; // Invalid index
-                //    break;
-                //}
+            if (!http2_hpack_decode_string_buf(&pos, end, val_buf, sizeof(val_buf))) {
+                status = 400;
+                break;
             }
-            http2_hpack_decode_string_buf(&pos, end, val_buf, sizeof(val_buf));
-            //if (!hpack_decode_string_buf(&pos, end, val_buf, sizeof(val_buf))) {
-            //    status = 400; // HPACK / Compression Error
-            //    break;
-            //}
-            
-            if (name_buf[0] != '\0' && val_buf[0] != '\0') {
+
+            /* [PERBAIKAN] Izinkan value kosong ("") agar dynamic table tetap sinkron dengan RFC 7541 */
+            if (name_buf[0] != '\0') {
                 status = http2_hpack_literal_header_with_name(name_buf, val_buf, req);
-                http2_hpack_dynamic_table_add(session, name_buf, val_buf);
+                if (status == 0) {
+                    http2_hpack_dynamic_table_add(session, name_buf, val_buf);
+                }
             }
-        }
+        }    
         else if ((b & 0xE0) == 0x20) { 
             http2_hpack_decode_int(&pos, end, 0x1F); 
         }
@@ -207,16 +214,27 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
             char val_buf[HPACK_VALUE_MAX] = {0};
 
             if (index == 0) {
-                http2_hpack_decode_string_buf(&pos, end, name_buf, sizeof(name_buf));
+                if (!http2_hpack_decode_string_buf(&pos, end, name_buf, sizeof(name_buf))) {
+                    status = 400;
+                    break;
+                }
             } else {
-                const char *s_name, *s_value;
-                if (http2_hpack_get_header(session, index, &s_name, &s_value)) {
+                const char *s_name = NULL, *s_value = NULL;
+                if (http2_hpack_get_header(session, index, &s_name, &s_value) && s_name) {
                     snprintf(name_buf, sizeof(name_buf), "%s", s_name);
+                } else {
+                    status = 400;
+                    break;
                 }
             }
-            http2_hpack_decode_string_buf(&pos, end, val_buf, sizeof(val_buf));
-            
-            if (name_buf[0] != '\0' && val_buf[0] != '\0') {
+
+            if (!http2_hpack_decode_string_buf(&pos, end, val_buf, sizeof(val_buf))) {
+                status = 400;
+                break;
+            }
+
+            /* [PERBAIKAN] Izinkan value kosong ("") pada literal header tanpa indexing */
+            if (name_buf[0] != '\0') {
                 status = http2_hpack_literal_header_with_name(name_buf, val_buf, req);
             }
         }
@@ -309,7 +327,6 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
     //}
     return req->is_valid;
 }
-
 
 // Membersihkan padding & priority pada payload header
 size_t strip_headers_padding(HTTP2FrameHeader *head, const unsigned char **payload_ptr) {
@@ -407,7 +424,7 @@ void handle_websocket_data_payload(HTTP2Session *session, HTTP2FrameHeader *head
     if (opcode == 0x01) { // WS_OP_TEXT
         ws_system_on_message(session->fd, head->stream_id, (unsigned char *)clear_payload, payload_len);
     } else if (opcode == 0x08) { // WS_OP_CLOSE
-        // Handle close stream jika diperlukan
+        // Handle websocket close jika diperlukan!
     }
 
     free(clear_payload);
@@ -417,6 +434,7 @@ void handle_websocket_data_payload(HTTP2Session *session, HTTP2FrameHeader *head
 }
 
 // Mengakumulasi payload data HTTP normal ke dalam buffer stream
+/*
 bool append_stream_body(HTTP2Session *session, HTTP2Stream *st, HTTP2FrameHeader *head, const unsigned char *payload) {
     pthread_mutex_lock(&session->streams_lock);
 
@@ -434,6 +452,46 @@ bool append_stream_body(HTTP2Session *session, HTTP2Stream *st, HTTP2FrameHeader
         //write_log_error("[H2-ERROR] Realloc failed for Stream ID %d", head->stream_id);
         write_log_error_code(ERR_PROTO_H2_REALLOC, head->stream_id);
         return false; 
+    }
+    req->body_data = temp_body;
+
+    memcpy((char*)req->body_data + req->body_length, payload, head->length);
+    req->body_length = new_size;
+    ((char*)req->body_data)[req->body_length] = '\0';
+
+    pthread_mutex_unlock(&session->streams_lock);
+    return true;
+}
+*/
+
+bool append_stream_body(HTTP2Session *session, HTTP2Stream *st, HTTP2FrameHeader *head, const unsigned char *payload) {
+    if (!session || !st || !head || !payload) {
+        return false;
+    }
+
+    pthread_mutex_lock(&session->streams_lock);
+
+    RequestHeader *req = &st->http1_compat;
+
+    /* [PERBAIKAN] Cek batas maksimum request body sebelum menambah ukuran buffer */
+    size_t max_body_size = (config.max_body_size > 0) ? config.max_body_size : (10 * 1024 * 1024);
+    if (req->body_length > max_body_size || head->length > max_body_size - req->body_length) {
+        pthread_mutex_unlock(&session->streams_lock);
+        req->error_code = 413; // Payload Too Large (sesuaikan dengan kode/penanganan error di modulmu)
+        return false;
+    }
+
+    size_t new_size = req->body_length + head->length;
+    if (new_size < req->body_length || new_size + 1 < new_size) {
+        pthread_mutex_unlock(&session->streams_lock);
+        return false; // Integer overflow guard
+    }
+
+    unsigned char *temp_body = realloc(req->body_data, new_size + 1);
+    if (!temp_body) {
+        pthread_mutex_unlock(&session->streams_lock);
+        write_log_error_code(ERR_PROTO_H2_REALLOC, head->stream_id);
+        return false;
     }
     req->body_data = temp_body;
 

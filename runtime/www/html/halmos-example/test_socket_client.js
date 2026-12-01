@@ -23,8 +23,8 @@ ws.onmessage = (event) => {
     }
 };
 
-ws.onclose = () => {
-    addLog("Connection lost. Server might be down or kicked you.", "err");
+ws.onclose = (event) => {
+    addLog(`Connection lost. Code: ${event.code}, Reason: ${event.reason || 'None'}`, "err");
 };
 
 // 2. Fungsi Subscribe (Daftar ke Topik)

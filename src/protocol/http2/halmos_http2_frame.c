@@ -54,30 +54,21 @@ void http2_frame_send(int fd, bool is_tls, uint8_t type, uint8_t flags, uint32_t
 }
 
 void http2_frame_send_settings(int fd, bool is_tls) {
-    // SETTINGS Frame dengan INITIAL_WINDOW_SIZE (0x0004) dikirim 1 MB (0x00100000)
-    unsigned char settings[] = {
-        0x00, 0x00, 0x12,       // Payload Length: 18 bytes (3 settings)
-        0x04,                   // Frame Type: SETTINGS (0x04)
-        0x00,                   // Flags: 0
-        0x00, 0x00, 0x00, 0x00, // Stream ID: 0
- 
-        0x00, 0x01,             // Setting ID: 0x0001 (HEADER_TABLE_SIZE)
-        0x00, 0x00, 0x00, 0x00, // Value: 0
- 
-        0x00, 0x03,             // Setting ID: 0x0003 (MAX_CONCURRENT_STREAMS)
-        0x00, 0x00, 0x00, 0x64, // Value: 100
- 
-        0x00, 0x04,             // Setting ID: 0x0004 (INITIAL_WINDOW_SIZE)
-        0x00, 0x10, 0x00, 0x00  // Value: 1,048,576 bytes (1 MB Window Size)
+    // Payload 18 bytes (3 settings):
+    // 0x0001 (HEADER_TABLE_SIZE)      = 0
+    // 0x0003 (MAX_CONCURRENT_STREAMS) = 100 (0x64)
+    // 0x0004 (INITIAL_WINDOW_SIZE)    = 1,048,576 (0x00100000)
+    unsigned char settings_payload[18] = {
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x03, 0x00, 0x00, 0x00, 0x64,
+        0x00, 0x04, 0x00, 0x10, 0x00, 0x00
     };
-    
-    //fprintf(stderr, "[H2-SESSION] Sending Initial SETTINGS Frame (27 bytes)...\n");
-    http2_socket_write(fd, is_tls, settings, 27);
+
+    http2_frame_send(fd, is_tls, 0x04, 0x00, 0, settings_payload, sizeof(settings_payload));
 }
 
-void http2_frame_send_settings_ack(int fd, bool is_tls){
-    unsigned char ack[9] = {0,0,0, 4, 1, 0,0,0,0}; 
-    http2_socket_write(fd, is_tls, ack, 9);
+void http2_frame_send_settings_ack(int fd, bool is_tls) {
+    http2_frame_send(fd, is_tls, 0x04, 0x01, 0, NULL, 0);
 }
 
 void http2_frame_send_window_update(int fd, bool is_tls, uint32_t stream_id, uint32_t increment) {
@@ -106,21 +97,35 @@ void http2_frame_handle_window_update(HTTP2Session *session, HTTP2FrameHeader *h
     }
  
     pthread_mutex_lock(&session->streams_lock);
- 
+
     if (head->stream_id == 0) {
-        // Stream ID 0 -> Connection-level Window
-        session->out_window_size += increment;
-        //fprintf(stderr, "[H2-WINDOW] Connection Window Updated -> New Credit: %d bytes\n", session->out_window_size);
+        // Stream ID 0 -> Connection-level Window (RFC 7540 Section 6.9.1: max 2^31 - 1)
+        if ((int64_t)session->out_window_size + (int64_t)increment > 2147483647LL) {
+            pthread_mutex_unlock(&session->streams_lock);
+            // FLOW_CONTROL_ERROR (0x03) pada koneksi (stream 0 -> GOAWAY)
+            uint8_t goaway_payload[8] = {
+                0x00, 0x00, 0x00, 0x00, // Last-Stream-ID: 0
+                0x00, 0x00, 0x00, 0x03  // Error Code: FLOW_CONTROL_ERROR (0x03)
+            };
+            http2_frame_send(session->fd, session->is_tls, 0x07, 0x00, 0, goaway_payload, sizeof(goaway_payload));
+            return;
+        }
+        session->out_window_size += (int32_t)increment;
     } else {
         // Stream ID > 0 -> Stream-level Window
         HTTP2Stream *st = http2_stream_find_unlocked(session, head->stream_id);
         if (st) {
-            st->out_window_size += increment;
-            //fprintf(stderr, "[H2-WINDOW] Stream %u Window Updated -> New Credit: %d bytes\n", 
-            //        head->stream_id, st->out_window_size);
+            if ((int64_t)st->out_window_size + (int64_t)increment > 2147483647LL) {
+                pthread_mutex_unlock(&session->streams_lock);
+                // FLOW_CONTROL_ERROR (0x03) pada stream (RST_STREAM)
+                uint8_t rst_payload[4] = {0x00, 0x00, 0x00, 0x03};
+                http2_frame_send(session->fd, session->is_tls, 0x03, 0x00, head->stream_id, rst_payload, sizeof(rst_payload));
+                return;
+            }
+            st->out_window_size += (int32_t)increment;
         }
     }
- 
+
     pthread_mutex_unlock(&session->streams_lock);
 }
 

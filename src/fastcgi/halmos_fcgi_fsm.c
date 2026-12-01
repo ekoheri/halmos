@@ -1,8 +1,9 @@
 #include "halmos_fcgi_fsm.h"
 #include "halmos_global.h"
+#include "halmos_core_event_loop.h"
 #include "halmos_core_conn_table.h"
 #include "halmos_http2_core.h"
-#include "halmos_http2_response.h"
+//#include "halmos_http2_response.h"
 #include "halmos_fcgi_queue.h"
 #include "halmos_fcgi_event_loop.h"
 #include "halmos_fcgi_proto.h"
@@ -299,16 +300,36 @@ bool fcgi_fsm_step_http2(FCGI_Session *session) {
                 }
                 payload[read_bytes] = '\0';
 
+                /*
                 if (stream) {                    
                     handle_payload_http2(stream, payload, read_bytes);
                     if (session->h2_session) {
                         http2_response_flush_active_streams(session->h2_session);
                     }
                 }
+                */
+                if (stream) {
+                    HTTP2Session *h2_sess = (HTTP2Session *)session->h2_session;
+                    int h2_fd = -1;
+
+                    if (h2_sess) {
+                        pthread_mutex_lock(&h2_sess->streams_lock);
+                        h2_fd = h2_sess->fd;
+                    }
+
+                    handle_payload_http2(stream, payload, read_bytes);
+
+                    if (h2_sess) {
+                        pthread_mutex_unlock(&h2_sess->streams_lock);
+                        if (h2_fd > 0) {
+                            core_event_loop_rearm_epoll_ex(h2_fd, EPOLLIN | EPOLLOUT);
+                        }
+                    }
+                }    
                 free(payload);
             }
         }
-    } else if (h->type == FCGI_END_REQUEST) {
+    /*} else if (h->type == FCGI_END_REQUEST) {
         if (stream) {
             if (!stream->fcgi_header_parsed && stream->fcgi_h_ptr > 0) {
                 stream->fcgi_header_parsed = true;
@@ -317,6 +338,19 @@ bool fcgi_fsm_step_http2(FCGI_Session *session) {
         }
         pthread_mutex_unlock(&session->lock);
         return false; 
+    }*/
+    } else if (h->type == FCGI_END_REQUEST) {
+        HTTP2Session *h2_sess = (HTTP2Session *)session->h2_session;
+        if (stream) {
+            if (h2_sess) pthread_mutex_lock(&h2_sess->streams_lock);
+            if (!stream->fcgi_header_parsed && stream->fcgi_h_ptr > 0) {
+                stream->fcgi_header_parsed = true;
+            }
+            stream->is_fcgi_active = false;
+            if (h2_sess) pthread_mutex_unlock(&h2_sess->streams_lock);
+        }
+        pthread_mutex_unlock(&session->lock);
+        return false;
     }
 
     if (plen > 0) {

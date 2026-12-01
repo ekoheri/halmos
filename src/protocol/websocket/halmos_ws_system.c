@@ -24,10 +24,12 @@
 #include <json-c/json.h>
 #include <arpa/inet.h>   
 #include <endian.h>
-#include <signal.h>      
+#include <signal.h>
+#include <stdatomic.h>      
 
 #define WS_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 #define MAX_WS_PAYLOAD (10 * 1024 * 1024)
+#define WS_MAX_DRAIN_FRAMES 32
 #ifndef MAX_FDS
 #define MAX_FDS 65536
 #endif
@@ -36,7 +38,8 @@ static bool ws_fd_map[MAX_FDS];
 
 static pthread_t ws_maintenance_tid;
 
-static volatile sig_atomic_t ws_maintenance_running = 1;
+//static volatile sig_atomic_t ws_maintenance_running = 1;
+static atomic_int ws_maintenance_running = 1;
 
 /* State machine receiver per-FD menggunakan ws_state_t yang didefinisikan di .h */
 typedef struct {
@@ -103,6 +106,7 @@ static char* ws_create_accept_key(const char *client_key);
 static ssize_t ws_low_level_recv(int fd, void *buf, size_t len);
 static ssize_t ws_low_level_send(int fd, const void *buf, size_t len);
 static void ws_system_send_pong(int sock_client);
+static void ws_system_send_close_reply(int sock_client, uint16_t close_code);
 static void* ws_system_maintenance_run(void *arg);
 static void ws_system_start_maintenance(void);
 
@@ -125,6 +129,8 @@ static inline ws_action_ipc_t get_action_code(const char *s) {
 void halmos_ws_system_init(void) {
     ws_registry_init();
     memset(g_recv_states, 0, sizeof(g_recv_states));
+    memset(ws_fd_map, 0, sizeof(ws_fd_map));
+    atomic_store(&ws_maintenance_running, 1);
     ws_system_start_maintenance();
     write_log("[WS] Infrastructure Ready with State Machine Receiver.");
 }
@@ -390,56 +396,61 @@ ws_recv_status_t halmos_ws_recv_frame(int fd, int *opcode, unsigned char **out_p
  * =================================================================== */
 
 int ws_system_dispatch(int sock_client) {
-    int opcode;
-    unsigned char *payload = NULL;
-    size_t payload_len = 0;
+    for (int drained = 0; drained < WS_MAX_DRAIN_FRAMES; drained++) {
+        int opcode = 0;
+        unsigned char *payload = NULL;
+        size_t payload_len = 0;
 
-    int res = halmos_ws_recv_frame(sock_client, &opcode, &payload, &payload_len);
+        int res = halmos_ws_recv_frame(sock_client, &opcode, &payload, &payload_len);
 
-    if (res == WS_RECV_AGAIN) return 1; 
-    if (res == WS_RECV_FATAL) {
-        write_log("[WS] Connection disconnect / fatal error on FD %d", sock_client);
-        return 0; 
-    }
-
-    switch (opcode) {
-        case WS_OP_TEXT:
-            if (payload) {
-                ws_system_on_message(sock_client, 0, payload, payload_len);
-            }
-            break;
-
-        case WS_OP_BIN:
-            write_log("[WS] Received binary frame (%zu bytes) on FD %d", payload_len, sock_client);
-            break;
-
-        case WS_OP_PING:
-            ws_system_send_pong(sock_client); 
-            break;
-
-        case WS_OP_PONG:
-            ws_registry_update_activity(sock_client);
-            break;
-
-        case WS_OP_CLOSE: {
-            uint16_t close_code = 1000;
-            if (payload_len >= 2) {
-                uint16_t raw_code;
-                memcpy(&raw_code, payload, 2);
-                close_code = ntohs(raw_code);
-            }
-            write_log("[WS-CLOSE] FD %d client requested close (Code: %u)", sock_client, close_code);
-            if (payload) free(payload);
+        if (res == WS_RECV_AGAIN) {
+            return 1;
+        }
+        if (res == WS_RECV_FATAL) {
+            write_log("[WS] Connection disconnect / fatal error on FD %d", sock_client);
             return 0;
         }
 
-        default:
-            break;
-    }
+        ws_registry_update_activity(sock_client);
 
-    if (payload) free(payload);
+        switch (opcode) {
+            case WS_OP_TEXT:
+                if (payload) {
+                    ws_system_on_message(sock_client, 0, payload, payload_len);
+                }
+                break;
+
+            case WS_OP_BIN:
+                break;
+
+            case WS_OP_PING:
+                ws_system_send_pong(sock_client);
+                break;
+
+            case WS_OP_PONG:
+                break;
+
+            case WS_OP_CLOSE: {
+                uint16_t close_code = 1000;
+                if (payload_len >= 2) {
+                    uint16_t raw_code;
+                    memcpy(&raw_code, payload, 2);
+                    close_code = ntohs(raw_code);
+                }
+                ws_system_send_close_reply(sock_client, close_code);
+                if (payload) free(payload);
+                return 0;
+            }
+
+            default:
+                break;
+        }
+
+        if (payload) free(payload);
+    }
     return 1;
 }
+
 
 void ws_system_on_message(int sock_client, uint32_t stream_id, unsigned char *data, size_t len) {
     if (len == 0 || data == NULL) return;
@@ -826,9 +837,11 @@ void ws_system_handle_h2_payload(int sock_client, uint32_t stream_id, unsigned c
         }
     }
 
+    ws_registry_update_activity(sock_client);
     switch (opcode) {
         case WS_OP_TEXT:
-            ws_system_on_message(sock_client, stream_id, clean_json, ws_payload_len);
+            //ws_system_on_message(sock_client, stream_id, clean_json, ws_payload_len);
+            ws_system_on_message(sock_client, stream_id, clean_json, (size_t)ws_payload_len);
             break;
 
         case WS_OP_PING:
@@ -836,7 +849,8 @@ void ws_system_handle_h2_payload(int sock_client, uint32_t stream_id, unsigned c
             break;
 
         case WS_OP_PONG:
-            ws_registry_update_activity(sock_client);
+            //Dipindah ke atasnya switch
+            //ws_registry_update_activity(sock_client);
             break;
 
         case WS_OP_CLOSE:
@@ -924,6 +938,15 @@ static void ws_system_send_pong(int sock_client) {
     SSL *ssl = ssl_get_for_fd(sock_client);
     if (ssl) SSL_write(ssl, pong_frame, 2);
     else send(sock_client, pong_frame, 2, MSG_NOSIGNAL);
+}
+
+static void ws_system_send_close_reply(int sock_client, uint16_t close_code) {
+    unsigned char frame[4];
+    frame[0] = 0x88; // FIN=1, Opcode=0x8 (CLOSE)
+    frame[1] = 2;
+    uint16_t net_code = htons(close_code);
+    memcpy(frame + 2, &net_code, 2);
+    ws_low_level_send(sock_client, frame, sizeof(frame));
 }
 
 static void* ws_system_maintenance_run(void *arg) {
