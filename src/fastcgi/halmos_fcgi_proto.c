@@ -54,9 +54,15 @@ void fcgi_proto_build_params(RequestHeader *req, int sock_client, size_t content
     char full_script_path[4096];
     char script_name_only[512] = {0};
 
+    // [UBAH 1] Script & Path Logic:
+    // script_name_only tetap pakai req->uri (target rewrite, misal /hello-laravel/public/index.php)
+    // orig_uri pakai req->raw_uri (URI asli sebelum rewrite, misal /hello-laravel/login)
+    const char *orig_uri = (req->raw_uri[0] != '\0')
+        ? req->raw_uri
+        : (req->uri ? req->uri : "/");
+
     // Script & Path Logic
-    const char *raw_uri = req->uri ? req->uri : "/";
-    snprintf(script_name_only, sizeof(script_name_only), "%s", raw_uri);
+    snprintf(script_name_only, sizeof(script_name_only), "%s", req->uri ? req->uri : "/");
 
     char *qmark = strchr(script_name_only, '?');
     if (qmark) {
@@ -85,7 +91,7 @@ void fcgi_proto_build_params(RequestHeader *req, int sock_client, size_t content
     FCGI_ADD_PARAM_SAFE("SCRIPT_FILENAME", full_script_path);
     FCGI_ADD_PARAM_SAFE("SCRIPT_NAME",     script_name_only);
     FCGI_ADD_PARAM_SAFE("PHP_SELF",        script_name_only);
-    FCGI_ADD_PARAM_SAFE("REQUEST_URI",     req->uri);
+    FCGI_ADD_PARAM_SAFE("REQUEST_URI",     orig_uri);
     FCGI_ADD_PARAM_SAFE("REQUEST_METHOD",  req->method);
     FCGI_ADD_PARAM_SAFE("QUERY_STRING",    req->query_string ? req->query_string : "");
     FCGI_ADD_PARAM_SAFE("PATH_INFO",       req->path_info ? req->path_info : "");

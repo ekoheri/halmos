@@ -52,66 +52,52 @@ static ssize_t http1_session_write(FCGI_Session *session, const void *buf, size_
     }
 }
 
+static bool http1_write_all(FCGI_Session *session, const void *buf, size_t len) {
+    const unsigned char *p = (const unsigned char *)buf;
+    size_t sent = 0;
+
+    while (sent < len) {
+        ssize_t n = http1_session_write(session, p + sent, len - sent);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else if (n < 0 && errno == EAGAIN) {
+            struct pollfd pfd = { .fd = session->sock_client, .events = POLLOUT };
+            int pr = poll(&pfd, 1, 5000);
+            if (pr > 0 && (pfd.revents & POLLOUT)) {
+                continue;
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool http1_send_chunk_safe(FCGI_Session *session, const unsigned char *data, size_t len) {
     if (len == 0) return true;
 
     char header_hex[32];
     int hex_len = snprintf(header_hex, sizeof(header_hex), "%zx\r\n", len);
+    if (hex_len <= 0) return false;
 
-    size_t total_sent = 0;
-    while (total_sent < (size_t)hex_len) {
-        ssize_t n = http1_session_write(session, header_hex + total_sent, (size_t)hex_len - total_sent);
-        if (n < 0) {
-            if (errno == EAGAIN) return false;
-            return false;
-        }
-        total_sent += n;
+    if (!http1_write_all(session, header_hex, (size_t)hex_len)) {
+        return false;
     }
 
-    // Gunakan ulang total_sent (JANGAN deklarasikan ulang dengan size_t di depan!)
-    total_sent = 0;
-    while (total_sent < len) {
-        ssize_t n = http1_session_write(session, data + total_sent, len - total_sent);
-        if (n > 0) {
-            total_sent += (size_t)n;
-        } else if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                struct pollfd pfd = { .fd = session->sock_client, .events = POLLOUT };
-                int pr = poll(&pfd, 1, 5000);
-                if (pr > 0 && (pfd.revents & POLLOUT)) {
-                    continue; 
-                }
-            }
-            return false; 
-        }
+    if (!http1_write_all(session, data, len)) {
+        return false;
     }
 
-    const char *crlf = "\r\n";
-    total_sent = 0; // Gunakan ulang variabel yang sama
-    while (total_sent < 2) {
-        ssize_t n = http1_session_write(session, crlf + total_sent, 2 - total_sent);
-        if (n < 0) {
-            if (errno == EAGAIN) return false;
-            return false;
-        }
-        total_sent += n;
+    if (!http1_write_all(session, "\r\n", 2)) {
+        return false;
     }
 
     return true;
 }
 
 static bool http1_send_terminal_chunk_safe(FCGI_Session *session) {
-    const char *term = "0\r\n\r\n";
-    size_t total_sent = 0;
-    while (total_sent < 5) {
-        ssize_t n = http1_session_write(session, term + total_sent, 5 - total_sent);
-        if (n < 0) {
-            if (errno == EAGAIN) return false;
-            return false;
-        }
-        total_sent += n;
-    }
-    return true;
+    return http1_write_all(session, "0\r\n\r\n", 5);
 }
 
 // Helper HTTP1 : untuk menghandle data (payload) yang diterima dari FPM menggunakan Ring Buffer statis
@@ -123,6 +109,7 @@ static void handle_payload_http2(HTTP2Stream *stream, const char *payload, int r
 // ==========================================
 // 1. FSM STEP KHUSUS HTTP/1.1
 // ==========================================
+
 
 bool fcgi_fsm_step_http1(FCGI_Session *session) {
     if (!session) return false;
@@ -378,6 +365,7 @@ bool fcgi_fsm_step_http2(FCGI_Session *session) {
 // ================================================================================
 
 // Helper HTTP1 : Menulis payload langsung ke Ring Buffer statis session->rx_buffer
+
 void handle_payload_http1(FCGI_Session *session, const char *payload, int read_bytes) {
     if (!session || read_bytes <= 0) return;
 
@@ -427,6 +415,7 @@ void handle_payload_http1(FCGI_Session *session, const char *payload, int read_b
                     status_code = atoi(val);
                     if (status_code == 404) snprintf(status_text, sizeof(status_text), "Not Found");
                     else if (status_code == 500) snprintf(status_text, sizeof(status_text), "Internal Server Error");
+                    else if (status_code == 419) snprintf(status_text, sizeof(status_text), "Page Expired");
                     else if (status_code == 403) snprintf(status_text, sizeof(status_text), "Forbidden");
                     else if (status_code == 302) snprintf(status_text, sizeof(status_text), "Found");
                 }
@@ -437,7 +426,7 @@ void handle_payload_http1(FCGI_Session *session, const char *payload, int read_b
             }
 
             // --- SUSUN HEADER ---
-            char combined_resp[8192];
+            char combined_resp[16384];
             int comb_len = snprintf(combined_resp, sizeof(combined_resp),
                                     "HTTP/1.1 %d %s\r\n"
                                     "Server: Halmos-Savage/2.1\r\n"
@@ -445,13 +434,13 @@ void handle_payload_http1(FCGI_Session *session, const char *payload, int read_b
                                     "Transfer-Encoding: chunked\r\n",
                                     status_code, status_text);
 
-            if (header_len < sizeof(combined_resp) - comb_len) {
+            if (comb_len > 0 && (size_t)comb_len + header_len < sizeof(combined_resp)) {
                 memcpy(combined_resp + comb_len, session->fcgi_header_buf, header_len);
-                comb_len += header_len;
+                comb_len += (int)header_len;
+                if (!http1_write_all(session, combined_resp, (size_t)comb_len)) {
+                    return;
+                }
             }
-
-            // Kirim header gabungan ke browser
-            http1_session_write(session, combined_resp, (size_t)comb_len);
 
             // Jika ada sisa byte (spillover) -> Gunakan http1_send_chunk_safe agar format hex chunk terjaga
             if (session->fcgi_h_ptr > header_len) {
@@ -480,6 +469,7 @@ void handle_payload_http1(FCGI_Session *session, const char *payload, int read_b
         }
     }
 }
+
 
 // Helper HTTP2 : Handle payload HTTP/2
 void handle_payload_http2(HTTP2Stream *stream, const char *payload, int read_bytes) {

@@ -59,7 +59,7 @@ typedef struct FCGI_Session {
     // Field Buffer & State FSM untuk HTTP/1
     bool is_fcgi_active;
     bool fcgi_header_parsed;
-    unsigned char fcgi_header_buf[512]; // Dibatasi ukuran fix yang aman untuk header fastcgi
+    unsigned char fcgi_header_buf[16384]; // Dibatasi ukuran fix yang aman untuk header fastcgi
     size_t fcgi_h_ptr;
 
     // --- PENGGANTI MALLOC DINAMIS (RING BUFFER STATIS) ---

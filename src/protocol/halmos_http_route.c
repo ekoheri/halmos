@@ -273,8 +273,6 @@ void http_route_apply_logic(RouteTable *match, const char *original_uri, char *o
             var_idx++;
         }
     }
-    //fprintf(stderr, "[DEBUG_ROUTE] apply_logic: uri=%s -> target=%s, query=%s, path=%s\n",
-    //        original_uri, out_target, out_query, out_path_info);
 }
 
 

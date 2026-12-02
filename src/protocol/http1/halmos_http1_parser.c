@@ -40,6 +40,7 @@ bool http1_parser_parse_header(char *raw_data, size_t total_received, RequestHea
     req->vhost_context = NULL;
     req->is_tls = saved_tls;
     req->is_keep_alive = true;
+    req->raw_uri[0] = '\0';
 
     // 1. CARI BATAS HEADER (\r\n\r\n)
     char *header_end = strstr(raw_data, "\r\n\r\n");
@@ -73,6 +74,16 @@ bool http1_parser_parse_header(char *raw_data, size_t total_received, RequestHea
             if (v_len < sizeof(req->http_version)) {
                 memcpy(req->http_version, v_start, v_len);
                 req->http_version[v_len] = '\0';
+            }
+
+            // Simpan URI asli (termasuk query string jika ada) sebelum termodifikasi
+            size_t u_len = (size_t)(u_end - u_start);
+            if (u_len < sizeof(req->raw_uri)) {
+                memcpy(req->raw_uri, u_start, u_len);
+                req->raw_uri[u_len] = '\0';
+            } else {
+                memcpy(req->raw_uri, u_start, sizeof(req->raw_uri) - 1);
+                req->raw_uri[sizeof(req->raw_uri) - 1] = '\0';
             }
 
             *u_end = '\0'; 

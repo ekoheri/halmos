@@ -177,38 +177,60 @@ int has_extension(const char *uri, const char *path_info, const char *ext) {
 char *sanitize_path(const char *root, const char *uri) {
     char full_path[PATH_MAX];
     char resolved_root[PATH_MAX];
+    char clean_uri[PATH_MAX];
 
-    // 1. Validasi Root di awal (hanya sekali atau jarang-jarang)
-    if (realpath(root, resolved_root) == NULL) {
-        return NULL; 
+    if (!root || !uri) {
+        return NULL;
     }
 
-    // 2. Hitung dan bersihkan trailing slash (Hanya sekali deklarasi)
+    // 1. Validasi Root di awal
+    if (realpath(root, resolved_root) == NULL) {
+        return NULL;
+    }
+
+    // 2. Hitung dan bersihkan trailing slash
     size_t root_len = strlen(resolved_root);
     if (root_len > 0 && resolved_root[root_len - 1] == '/') {
         resolved_root[root_len - 1] = '\0';
-        root_len--; // Update panjangnya setelah slash dihapus
+        root_len--;
     }
 
-    if (strlen(resolved_root) + strlen(uri) + 2 > PATH_MAX) {
-        //write_log_error("[ERR] Path too long");
+    // 3. Salin URI dan buang query string jika masih ada
+    snprintf(clean_uri, sizeof(clean_uri), "%s", uri);
+    char *qmark = strchr(clean_uri, '?');
+    if (qmark) {
+        *qmark = '\0';
+    }
+
+    // 4. Pisahkan bagian sampai ekstensi skrip (.php, .rs, .py, .sh) dan buang segmen di belakangnya
+    const char *exts_list[] = {".php", ".rs", ".py", ".sh"};
+    for (int i = 0; i < 4; i++) {
+        char *ptr_ext = strcasestr(clean_uri, exts_list[i]);
+        if (ptr_ext) {
+            size_t elen = strlen(exts_list[i]);
+            char after = ptr_ext[elen];
+            if (after == '/' || after == '\0') {
+                ptr_ext[elen] = '\0';
+                break;
+            }
+        }
+    }
+
+    size_t u_len = strlen(clean_uri);
+    if (root_len + u_len + 2 > PATH_MAX) {
         write_log_error_code(ERR_PROTO_PATH_TOO_LONG);
         return NULL;
     }
 
-    // Gabungkan dengan cerdas: cek apakah uri sudah punya slash
-    // 3. Gabungkan Path
-    size_t r_len = strlen(resolved_root);
-    size_t u_len = strlen(uri);
+    // 5. Gabungkan Root + bagian skrip (tanpa segmen di belakang .php)
+    memcpy(full_path, resolved_root, root_len);
+    size_t current = root_len;
 
-    memcpy(full_path, resolved_root, r_len);
-    size_t current = r_len;
-
-    if (uri[0] != '/') {
+    if (clean_uri[0] != '/') {
         full_path[current++] = '/';
     }
-    
-    memcpy(full_path + current, uri, u_len + 1); // +1 menyalin null-terminator '\0'
+
+    memcpy(full_path + current, clean_uri, u_len + 1);
 
     char resolved_path[PATH_MAX];
     if (realpath(full_path, resolved_path) == NULL) {
@@ -216,9 +238,7 @@ char *sanitize_path(const char *root, const char *uri) {
     }
 
     if (strncmp(resolved_root, resolved_path, root_len) != 0 ||
-        (resolved_path[root_len] != '\0' && resolved_path[root_len] != '/'))  {
-        // TANDA BAHAYA: Percobaan Path Traversal!
-        //write_log_error("[SECURITY] Path traversal attempt blocked: %s", resolved_path);
+        (resolved_path[root_len] != '\0' && resolved_path[root_len] != '/')) {
         write_log_warn_code(WARN_PROTO_PATH_TRAVERSAL, resolved_path);
         return NULL;
     }

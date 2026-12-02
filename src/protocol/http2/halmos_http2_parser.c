@@ -150,6 +150,7 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
     req->is_keep_alive = true; 
     req->vhost_context = NULL;
     req->path_info = NULL;
+    req->query_string = NULL;
     req->uri = NULL;
     req->host = NULL;
     req->content_type = NULL;
@@ -157,6 +158,9 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
     req->error_code = 0;
     
     memset(req->method, 0, sizeof(req->method));
+    memset(req->raw_uri, 0, sizeof(req->raw_uri));
+    memset(req->query_string_buffer, 0, sizeof(req->query_string_buffer));
+    memset(req->route_result, 0, sizeof(req->route_result));
     memset(req->h2_uri_buf, 0, sizeof(req->h2_uri_buf));
     memset(req->h2_host_buf, 0, sizeof(req->h2_host_buf));
     memset(req->h2_content_type_buf, 0, sizeof(req->h2_content_type_buf));
@@ -254,10 +258,12 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
 
     /* --- LOGIKA ROUTING ZERO-ALLOCATION --- */
     if (req->uri) {
+        snprintf(req->raw_uri, sizeof(req->raw_uri), "%s", req->uri);
         char *qs = strchr(req->uri, '?');
         if (qs) {
-            *qs = '\0';            
-            req->query_string = qs + 1;
+            *qs = '\0';
+            snprintf(req->query_string_buffer, sizeof(req->query_string_buffer), "%s", qs + 1);
+            req->query_string = req->query_string_buffer;
         }
 
         const char *exts_list[] = {".php", ".rs", ".py", ".sh"};
@@ -282,8 +288,9 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
                 req->uri = req->h2_uri_buf;
                 req->path_info = NULL;
             }
-
+   
             RouteTable *match = http_route_match(vh, req->uri);
+
             if (match) {
                 char t_query[256] = {0}, t_path[256] = {0};
                 char route_buf[HTTP2_URI_MAX] = {0};
@@ -305,11 +312,16 @@ bool parse_header(HTTP2Session *session, HTTP2Stream *stream, const unsigned cha
                     char *new_qs = strchr(req->uri, '?');
                     if (new_qs) {
                         *new_qs = '\0';
-                        req->query_string = new_qs + 1;
+                        snprintf(req->query_string_buffer, sizeof(req->query_string_buffer), "%s", new_qs + 1);
                     } else {
                         snprintf(req->query_string_buffer, sizeof(req->query_string_buffer), "%s", t_query);
-                        req->query_string = req->query_string_buffer;
                     }
+                    req->query_string = req->query_string_buffer;
+                }
+
+                if (t_path[0] != '\0') {
+                    snprintf(req->route_result, sizeof(req->route_result), "%s", t_path);
+                    req->path_info = req->route_result;
                 }
             }
             else {

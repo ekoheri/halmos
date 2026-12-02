@@ -36,6 +36,7 @@ static void route_static_file(HTTP2Session *session, HTTP2Stream *stream, Reques
 
 // Paket fungsi http2_router_bridge
 void http2_router_bridge(HTTP2Session *session, HTTP2Stream *stream) {
+    
     RequestHeader *req = &stream->http1_compat;
 
     // 1. INTERSEPSI HANDSHAKE WEBSOCKET HTTP/2 (RFC 8441)
@@ -66,7 +67,19 @@ void http2_router_bridge(HTTP2Session *session, HTTP2Stream *stream) {
     if (backend_type == 0) { // Hanya divalidasi jika targetnya PHP
         VHostEntry *vh = (VHostEntry *)req->vhost_context;
         const char *active_root = (vh && vh->root[0] != '\0') ? vh->root : config.document_root;
-        char *safe_path = sanitize_path(active_root, req->uri);
+
+        char script_uri[HTTP2_URI_MAX] = {0};
+        snprintf(script_uri, sizeof(script_uri), "%s", req->uri ? req->uri : "");
+
+        if (req->path_info && req->path_info[0] != '\0') {
+            char *p_info_in_uri = strstr(script_uri, req->path_info);
+            if (p_info_in_uri) {
+                *p_info_in_uri = '\0';
+            }
+        }
+
+        char *safe_path = sanitize_path(active_root, script_uri);
+         
         struct stat st;
 
         // Jika file .php tidak ditemukan di disk, langsung lempar HTTP 404

@@ -45,8 +45,9 @@ typedef struct {
     char *uri;
     char *host;
     char *directory;
+    char raw_uri[HTTP2_QUERY_BUF_MAX];
     char *query_string;
-    char query_string_buffer[512];
+    char query_string_buffer[HTTP2_QUERY_BUF_MAX];
     char *path_info;
     char *content_type;
     char *cookie_data;
@@ -57,7 +58,7 @@ typedef struct {
 
     // BUFFER FISIK (Landing Strip)
     // Tempat penyimpanan hasil transformasi agar pointer di atas tetap valid
-    char route_result[512];
+    char route_result[HTTP2_QUERY_BUF_MAX];
 
     // INLINE LANDING STRIP BUFFER (Khusus HTTP/2 Dekode HPACK agar Zero-Allocation)
     char h2_uri_buf[HTTP2_URI_MAX];
